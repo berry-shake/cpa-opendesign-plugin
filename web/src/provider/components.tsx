@@ -3,11 +3,12 @@ import type { KeyCardProps, ProviderComponents } from "@core/contract";
 import type { CredentialView, QuotaView } from "@core/api/types";
 import type { T } from "@core/i18n";
 import { barView, displayName, type QuotaEntry } from "@core/lib/credentials";
+import type { EditorState } from "@core/lib/editor";
 import { fmtCount, fmtTokens, fmtUSD, formatShort, formatTime } from "@core/lib/format";
 import { store, type State } from "@core/state/store";
 import { account } from "./account";
 import { AccountLoginDialog } from "./AccountLoginDialog";
-import { modelTags, modelTier, planWindows, summarizeKeys, USAGE_WINDOWS, windowTokens } from "./lib";
+import { apiWalletBalance, apiWalletBlocked, concurrencyLimit, modelTags, modelTier, planWindows, sessionQuota, summarizeKeys, taskLimitReached, USAGE_WINDOWS, windowTokens } from "./lib";
 import type { AccountUsage, ModelView, PlanWindow, UsageWindow } from "./types";
 
 /** Requests and the token breakdown of a window, for its tooltip. */
@@ -92,15 +93,36 @@ function windowLabel(t: T, w: PlanWindow, locale: string): string {
 function AccountParts({ t, cred, a, locale }: { t: T; cred: CredentialView; a: AccountUsage | undefined; locale: string }) {
   if (!cred.account) return null;
   if (!a) return null;
-  if (a.expired) return <div className="usage-note warn-text" title={a.error}>{t("account.expired")}</div>;
+  const bySession = sessionQuota(cred, a);
+  if (a.expired) {
+    return <div className="usage-note warn-text" title={a.error}>{t(bySession ? "account.sessionExpired" : "account.expired")}</div>;
+  }
   const facts = [
     t("account.line", { email: a.email || cred.account.email || "—" }),
     a.tier ? t("account.tier", { tier: a.tier.charAt(0).toUpperCase() + a.tier.slice(1) }) : "",
     a.balance_usd ? t("account.balance", { v: fmtUSD(a.balance_usd) }) : "",
   ].filter(Boolean).join(" · ");
+  // Concurrency: the plan's limit of running tasks per workspace, and
+  // whether the console's task check says every slot is taken right now.
+  const limit = concurrencyLimit(a);
+  const taskLimited = taskLimitReached(a);
+  const wallet = a.api_wallet;
+  const walletBalance = apiWalletBalance(wallet);
+  const walletBlocked = apiWalletBlocked(wallet);
+  const limits: string[] = [];
+  if (limit > 0) limits.push(t("account.concurrency", { n: limit }));
+  if (taskLimited) limits.push(t("account.taskLimit"));
+  if (wallet && (walletBlocked || !isNaN(walletBalance))) {
+    const state = walletBlocked
+      ? t("account.apiWalletBlocked", { reason: wallet.reason || wallet.status || "" })
+      : t("account.apiWalletOk");
+    limits.push(t("account.apiWallet", { v: isNaN(walletBalance) ? "—" : fmtUSD(walletBalance), state }));
+  }
   const tip = [
     a.workspace_name ? t("account.workspace", { name: a.workspace_name }) : "",
     a.period_end ? t(a.cancel_at_period_end ? "account.periodCancel" : "account.periodEnd", { time: formatShort(a.period_end, locale) }) : "",
+    a.task_check ? t("account.taskCheck", { value: a.task_check }) : "",
+    bySession ? t("account.sessionSource") : "",
     a.fetched_at ? t("usage.fetched", { time: formatTime(a.fetched_at, locale) }) : "",
   ].filter(Boolean).join("\n");
   const windows = planWindows(a);
@@ -118,7 +140,9 @@ function AccountParts({ t, cred, a, locale }: { t: T; cred: CredentialView; a: A
         />
       ))}
       {!a.error && !windows.length ? <div className="usage-note sub">{t(a.eligible ? "account.noWindows" : "account.noPlan")}</div> : null}
+      {limits.length ? <div className={"usage-note sub" + (taskLimited || walletBlocked ? " warn-text" : "")}>{limits.join(" · ")}</div> : null}
       <div className="usage-note sub" title={tip}>{facts}</div>
+      {bySession ? <div className="usage-note sub"><span className="badge warn tag" title={t("account.unsafeHint")}>{t("account.unsafe")}</span></div> : null}
       {a.error ? <div className="usage-note danger-text">{t("account.failed", { msg: a.error })}</div> : null}
     </>
   );
@@ -198,7 +222,7 @@ function KeyActions({ t, cred, busy, armedDelete }: { t: T; cred: CredentialView
         type="button"
         className={"btn btn-secondary btn-sm" + (armed ? " armed" : "")}
         disabled={!!busy["logout:" + cred.name]}
-        title={t("account.signedInAs", { email: cred.account.email || "—" })}
+        title={t(cred.account.unsafe ? "account.sessionSignOutHint" : "account.signedInAs", { email: cred.account.email || "—" })}
         onClick={() => void account.logout(cred)}
       >
         {t(armed ? "account.confirmSignOut" : "account.signOut")}
@@ -251,6 +275,42 @@ function ModelCells({ t, m, creds }: { t: T; m: ModelView; creds: CredentialView
   );
 }
 
+// UNSAFE, opt-in: the browser session cookie the card's plan limits are read
+// with. An empty input keeps a saved cookie; the checkbox removes it. The
+// saved cookie is never sent to the page.
+function EditorFields({ t, ed }: { t: T; ed: EditorState }) {
+  return (
+    <div className="field session-field">
+      <label htmlFor="f-session-cookie">
+        {t("form.sessionCookie")} <span className="badge warn tag">{t("account.unsafe")}</span>
+      </label>
+      <input
+        className="input mono"
+        id="f-session-cookie"
+        type="password"
+        autoComplete="off"
+        autoCapitalize="off"
+        autoCorrect="off"
+        spellCheck={false}
+        placeholder={ed.sessionCookieSaved || t("form.sessionCookiePlaceholder")}
+        disabled={ed.sessionCookieClear}
+        value={ed.sessionCookie}
+        onChange={(event) => store.updateEditor({ sessionCookie: event.target.value })}
+      />
+      <label className={"check" + (ed.sessionCookieSaved ? "" : " hidden")} id="row-session-cookie-clear">
+        <input
+          type="checkbox"
+          id="f-session-cookie-clear"
+          checked={ed.sessionCookieClear}
+          onChange={(event) => store.updateEditor(event.target.checked ? { sessionCookieClear: true, sessionCookie: "" } : { sessionCookieClear: false })}
+        />{" "}
+        <span id="f-session-cookie-clear-label">{t("form.sessionCookieClear", { cookie: ed.sessionCookieSaved })}</span>
+      </label>
+      <span className="help warn-text">{t("form.sessionCookieHelp")}</span>
+    </div>
+  );
+}
+
 export const components: ProviderComponents = {
   KeySummary,
   KeyUsage,
@@ -259,5 +319,6 @@ export const components: ProviderComponents = {
   KeyActions,
   modelColumns: ["col.model", "col.capabilities", "col.context", "col.keys"],
   ModelCells,
+  EditorFields,
   Dialogs: AccountLoginDialog,
 };

@@ -39,12 +39,15 @@ func (a *Adapter) FetchQuota(req pluginapi.QuotaFetchRequest) (pluginapi.QuotaFe
 	if account == nil {
 		return out, &pluginabi.Error{
 			Code:       "account_not_signed_in",
-			Message:    "OpenDesign API keys report no allowance; sign an OpenDesign account in on this key's card on the OpenDesign plugin page to show the plan's 5-hour and 7-day windows",
+			Message:    "OpenDesign API keys report no allowance; sign an OpenDesign account in on this key's card on the OpenDesign plugin page, or put a console session cookie (UNSAFE, opt-in) in the key editor, to show the plan's 5-hour and 7-day windows",
 			HTTPStatus: http.StatusNotFound,
 		}
 	}
 	if account.Error != "" {
 		if account.Expired {
+			if account.Session {
+				return out, &pluginabi.Error{Code: "session_cookie_expired", Message: "the OpenDesign session cookie was rejected or expired; sign in to the OpenDesign console again and put the new cookie in the key editor on the OpenDesign plugin page (" + account.Error + ")", HTTPStatus: http.StatusUnauthorized}
+			}
 			return out, &pluginabi.Error{Code: "account_login_expired", Message: "the OpenDesign account login expired or was revoked; sign out and sign in again on the OpenDesign plugin page (" + account.Error + ")", HTTPStatus: http.StatusUnauthorized}
 		}
 		return out, &pluginabi.Error{Code: "account_read_failed", Message: account.Error, HTTPStatus: http.StatusBadGateway}
@@ -53,7 +56,8 @@ func (a *Adapter) FetchQuota(req pluginapi.QuotaFetchRequest) (pluginapi.QuotaFe
 }
 
 // quotaResponseOf turns the account's windows into CPA's normalized quota:
-// the plan, the wallet balance and one remaining fraction per window.
+// the plan, the wallet balance and API wallet state, the plan's concurrency
+// limit and one remaining fraction per window.
 func quotaResponseOf(view *accountUsageView) pluginapi.QuotaFetchResponse {
 	var out pluginapi.QuotaFetchResponse
 	if plan := planName(view.Tier, view.Interval); plan != "" {
@@ -61,6 +65,16 @@ func quotaResponseOf(view *accountUsageView) pluginapi.QuotaFetchResponse {
 	}
 	if strings.TrimSpace(view.BalanceUSD) != "" {
 		out.Summary = append(out.Summary, pluginapi.QuotaMetric{Key: "balance", Label: "Balance", Value: credits(view.BalanceUSD), Format: "currency", Currency: "USD"})
+	}
+	if wallet := view.APIWallet; wallet != nil && strings.TrimSpace(wallet.BalanceUSD) != "" {
+		out.Summary = append(out.Summary, pluginapi.QuotaMetric{Key: "api_wallet", Label: "API wallet", Value: credits(wallet.BalanceUSD), Format: "currency", Currency: "USD"})
+	}
+	if view.ConcurrencyLimit > 0 {
+		metric := pluginapi.QuotaMetric{Key: "concurrency_limit", Label: "Concurrent tasks", Value: float64(view.ConcurrencyLimit), Format: "number"}
+		if strings.EqualFold(view.TaskCheck, "task_limit") {
+			metric.Unit = "limit reached"
+		}
+		out.Summary = append(out.Summary, metric)
 	}
 	group := pluginapi.QuotaGroup{DisplayName: "OpenDesign"}
 	for _, w := range view.Windows {

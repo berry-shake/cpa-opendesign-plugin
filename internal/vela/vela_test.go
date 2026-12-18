@@ -3,6 +3,7 @@ package vela
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -216,5 +217,76 @@ func TestSnapshotDecodes(t *testing.T) {
 	r := requests()[0]
 	if r.header.Get("Authorization") != "Bearer ck" || r.header.Get("X-Vela-Workspace-Id") != "ws" || r.header.Get("Content-Type") != "" {
 		t.Fatalf("headers = %v", r.header)
+	}
+}
+
+// A stored session cookie replaces the bearer key on every call, and the
+// session endpoint answers the signed-in user or null for a rejected cookie.
+func TestSessionCookieAuth(t *testing.T) {
+	srv, requests := recorder(t, map[string]string{
+		"GET /api/auth/get-session":                       `{"session":{"expiresAt":"2027-01-01T00:00:00Z","token":"tok"},"user":{"id":"u1","email":"me@example.com","name":"Me"}}`,
+		"GET /api/v1/workspaces":                          `{"items":[]}`,
+		"GET /api/v1/workspaces/ws/billing/funding-check": `{"balanceUsd":"1.00","taskCheck":"ready","apiWalletEnabled":true,"codingPlan":{"eligible":true,"tier":"go","windows":[]}}`,
+		"GET /api/v1/workspaces/ws/billing/snapshot":      `{"apiWallet":{"enabled":true,"balanceUsd":"0.0000","keyFundingStatus":"available","keyFundingReason":"first_recharge_required"},"plan":{"tier":"go","interval":"month","status":"active"}}`,
+	})
+	ctx := context.Background()
+	client := Client{HTTP: srv.Client(), APIURL: srv.URL, SessionCookie: "my-token-value-1234"}
+	if _, err := client.ReadSession(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Workspaces(ctx, "ck-must-not-be-sent"); err != nil {
+		t.Fatal(err)
+	}
+	funding, err := client.FundingCheck(ctx, "ck-must-not-be-sent", "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if funding.TaskCheck != "ready" || !funding.APIWalletEnabled {
+		t.Fatalf("funding = %+v", funding)
+	}
+	snapshot, err := client.Snapshot(ctx, "ck-must-not-be-sent", "ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.APIWallet == nil || snapshot.APIWallet.KeyFundingStatus != "available" || snapshot.APIWallet.KeyFundingReason != "first_recharge_required" || snapshot.APIWallet.BalanceUSD != "0.0000" {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	for _, r := range requests() {
+		if got := r.header.Get("Cookie"); got != "__Secure-better-auth.session_token=my-token-value-1234" {
+			t.Errorf("%s %s: Cookie = %q", r.method, r.path, got)
+		}
+		if got := r.header.Get("Authorization"); got != "" {
+			t.Errorf("%s %s: Authorization = %q, the session cookie replaces the bearer key", r.method, r.path, got)
+		}
+	}
+	// A stored name=value pair goes out as it is.
+	if got := SessionCookieHeader("__Secure-better-auth.session_token=v"); got != "__Secure-better-auth.session_token=v" {
+		t.Fatalf("header = %q", got)
+	}
+	if got := SessionCookieHeader("bare-token"); got != "__Secure-better-auth.session_token=bare-token" {
+		t.Fatalf("header = %q", got)
+	}
+}
+
+func TestReadSessionRejected(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/get-session":
+			_, _ = io.WriteString(w, `null`)
+		case "/api/v1/workspaces":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":"unauthenticated"}`)
+		}
+	}))
+	defer srv.Close()
+	client := Client{HTTP: srv.Client(), APIURL: srv.URL, SessionCookie: "__Secure-better-auth.session_token=stale"}
+
+	session, err := client.ReadSession(context.Background())
+	if !errors.Is(err, ErrSessionRejected) || session.User != nil {
+		t.Fatalf("ReadSession = %+v, %v; want ErrSessionRejected", session, err)
+	}
+	_, err = client.Workspaces(context.Background(), "")
+	if !Unauthorized(err) {
+		t.Fatalf("Workspaces err = %v, want unauthorized", err)
 	}
 }

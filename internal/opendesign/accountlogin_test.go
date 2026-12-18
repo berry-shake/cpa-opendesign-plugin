@@ -408,7 +408,7 @@ func TestQuotaProviderReportsWindows(t *testing.T) {
 	if quota.Subscription == nil || quota.Subscription.Plan != "Go (Monthly)" {
 		t.Fatalf("subscription = %s", env.Result)
 	}
-	if len(quota.Summary) != 1 || quota.Summary[0].Value != 1.25 || quota.Summary[0].Currency != "USD" {
+	if len(quota.Summary) != 2 || quota.Summary[0].Value != 1.25 || quota.Summary[0].Currency != "USD" || quota.Summary[1].Key != "concurrency_limit" || quota.Summary[1].Value != 10 {
 		t.Fatalf("summary = %s", env.Result)
 	}
 	if len(quota.Groups) != 1 || len(quota.Groups[0].Buckets) != 2 {

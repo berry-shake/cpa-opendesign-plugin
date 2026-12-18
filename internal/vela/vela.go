@@ -49,6 +49,87 @@ type Client struct {
 	HTTP *http.Client
 	// APIURL is the API origin; empty means DefaultAPIURL.
 	APIURL string
+	// SessionCookie is a signed-in browser session's auth cookie (name=value,
+	// or a bare token sent under SessionCookieName) copied out of the browser.
+	// When set, every call authenticates with it instead of a bearer key: the
+	// console API takes the browser session, not control or API keys, for
+	// billing reads.
+	SessionCookie string
+}
+
+// SessionCookieName is the auth cookie of an open-design.ai console session.
+const SessionCookieName = "__Secure-better-auth.session_token"
+
+// SessionCookieHeader is the Cookie request header value for a stored cookie.
+// A stored value with "=" is taken as a name=value pair already; a bare value
+// is sent under SessionCookieName.
+func SessionCookieHeader(stored string) string {
+	stored = strings.TrimSpace(stored)
+	if stored == "" || strings.Contains(stored, "=") {
+		return stored
+	}
+	return SessionCookieName + "=" + stored
+}
+
+// Session is the signed-in console user behind a session cookie.
+type Session struct {
+	ExpiresAt string `json:"expiresAt"`
+	User      *struct {
+		ID    string `json:"id"`
+		Email string `json:"email"`
+		Name  string `json:"name"`
+	} `json:"user"`
+}
+
+// ReadSession reads the console session a cookie belongs to ({"session":
+// {...},"user":{...}}; null when the cookie is unknown or expired). The
+// account API answers a rejected cookie with null on this path and 401 on
+// the workspace paths; both mean the session is gone.
+func (c Client) ReadSession(ctx context.Context) (Session, error) {
+	var out Session
+	raw, errDo := c.getRaw(ctx, "/api/auth/get-session")
+	if errDo != nil {
+		return out, errDo
+	}
+	if string(bytes.TrimSpace(raw)) == "null" {
+		return out, ErrSessionRejected
+	}
+	if errUnmarshal := json.Unmarshal(raw, &out); errUnmarshal != nil {
+		return out, fmt.Errorf("decode session JSON: %w", errUnmarshal)
+	}
+	return out, nil
+}
+
+// ErrSessionRejected says the console refused or expired the session cookie.
+var ErrSessionRejected = errors.New("the OpenDesign console rejected the session cookie")
+
+// getRaw is do without a body or a decoded answer: the response bytes.
+func (c Client) getRaw(ctx context.Context, path string) ([]byte, error) {
+	req, errReq := http.NewRequestWithContext(ctx, http.MethodGet, c.origin()+path, nil)
+	if errReq != nil {
+		return nil, fmt.Errorf("build request: %w", errReq)
+	}
+	req.Header.Set("Accept", "application/json")
+	if cookie := strings.TrimSpace(c.SessionCookie); cookie != "" {
+		req.Header.Set("Cookie", SessionCookieHeader(cookie))
+	}
+	httpClient := c.HTTP
+	if httpClient == nil {
+		httpClient = http.DefaultClient
+	}
+	resp, errDo := httpClient.Do(req)
+	if errDo != nil {
+		return nil, fmt.Errorf("GET %s: %w", path, unwrapURLError(errDo))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, errRead := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody))
+	if errRead != nil {
+		return nil, fmt.Errorf("read response body: %w", errRead)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		return nil, apiError(resp.StatusCode, raw)
+	}
+	return raw, nil
 }
 
 // Error is a non-2xx answer of the account API.
@@ -94,7 +175,8 @@ func (c Client) origin() string {
 }
 
 // do sends one request. body nil means no body; key "" means no
-// Authorization; workspaceID "" means no workspace header.
+// Authorization; workspaceID "" means no workspace header. A cookie session
+// (see SessionCookie) replaces the bearer key.
 func (c Client) do(ctx context.Context, method, path, key, workspaceID string, body, out any) error {
 	var reader io.Reader
 	if body != nil {
@@ -111,7 +193,9 @@ func (c Client) do(ctx context.Context, method, path, key, workspaceID string, b
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if key = strings.TrimSpace(key); key != "" {
+	if cookie := strings.TrimSpace(c.SessionCookie); cookie != "" {
+		req.Header.Set("Cookie", SessionCookieHeader(cookie))
+	} else if key = strings.TrimSpace(key); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	if workspaceID = strings.TrimSpace(workspaceID); workspaceID != "" {
@@ -422,6 +506,12 @@ type FundingCheck struct {
 	ModelCovered      *bool      `json:"modelCovered"`
 	Funding           string     `json:"funding"`
 	FundingCheck      *string    `json:"fundingCheck"`
+	// TaskCheck is whether a new task may start on the workspace: ready,
+	// requires_recovery, insufficient, model_denied, task_limit (the
+	// membership's concurrency slots are all taken) or unknown. The console
+	// reads it with the session cookie; a control key may not get it.
+	TaskCheck        string `json:"taskCheck"`
+	APIWalletEnabled bool   `json:"apiWalletEnabled"`
 }
 
 // FundingCheck reads the workspace's coding plan windows and balance
@@ -451,6 +541,20 @@ type SnapshotWallet struct {
 	ExpiresAt  *string `json:"expiresAt"`
 }
 
+// SnapshotAPIWallet is the workspace's API wallet, what OpenDesign API keys
+// spend. It needs its first top-up on many workspaces (KeyFundingReason).
+type SnapshotAPIWallet struct {
+	Enabled          bool   `json:"enabled"`
+	BalanceUSD       string `json:"balanceUsd"`
+	KeyFundingStatus string `json:"keyFundingStatus"`
+	KeyFundingReason string `json:"keyFundingReason"`
+}
+
+// SnapshotOwner names the workspace owner the console shows.
+type SnapshotOwner struct {
+	DisplayName string `json:"displayName"`
+}
+
 // DesignPlanWindow is a plan window as the snapshot reports it.
 type DesignPlanWindow struct {
 	Kind             string  `json:"kind"`
@@ -465,8 +569,11 @@ type DesignPlanWindow struct {
 type Snapshot struct {
 	SchemaVersion     int                `json:"schemaVersion"`
 	WorkspaceID       string             `json:"workspaceId"`
+	WorkspaceMemberID string             `json:"workspaceMemberId"`
 	Plan              *SnapshotPlan      `json:"plan"`
 	Wallet            SnapshotWallet     `json:"wallet"`
+	APIWallet         *SnapshotAPIWallet `json:"apiWallet"`
+	Owner             *SnapshotOwner     `json:"owner"`
 	DesignPlanWindows []DesignPlanWindow `json:"designPlanWindows"`
 }
 

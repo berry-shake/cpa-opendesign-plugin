@@ -594,3 +594,155 @@ describe("signing an account out of a key card", () => {
     expect(keyPromptError()).toBe("The management key was rejected: invalid management key");
   });
 });
+
+describe("plan limits from a browser session cookie (UNSAFE, opt-in)", () => {
+  const window5h = { kind: "5h", duration_seconds: 18_000, used: 1, limit: 50_000, remaining: 49_999, resets_at: "2026-12-18T14:50:01Z" };
+  const window7d = { kind: "7d", duration_seconds: 604_800, used: 56_562, limit: 150_000, remaining: 93_438, resets_at: "2026-12-24T23:50:01Z" };
+  const cookieAccount = {
+    email: "petr@example.com", workspace_name: "Personal", tier: "go", eligible: true, session: true, task_check: "ready",
+    concurrency_limit: 10, balance_usd: "0.0653", api_wallet: { balance_usd: "0.0000", status: "available" }, windows: [window5h, window7d],
+    fetched_at: new Date(T0).toISOString(),
+  };
+  const withCookie = {
+    ...alpha,
+    account: { email: "petr@example.com", workspace_name: "Personal", logged_in_at: "2026-12-18T00:00:00Z", unsafe: true },
+    session_cookie_masked: "__Secure-better-auth.session_token=…cdef",
+  };
+
+  it("shows the windows, the concurrency limit, the task check and the API wallet, marked UNSAFE", async () => {
+    creds = [withCookie, beta];
+    script("GET /credentials/quota", quota(cookieAccount));
+    await openPage();
+    const body = text(card("Alpha"));
+    expect(body).toContain("5-hour window");
+    expect(body).toContain("7-day window");
+    expect(body).toContain("10 concurrent tasks · API wallet $0 (available)");
+    expect(body).toContain("Account petr@example.com · Plan Go · Balance $0.07");
+    expect(body).toContain("UNSAFE");
+    expect(body).not.toContain("Signed in as");
+    // The cookie itself never reaches the page.
+    expect(document.body.innerHTML).not.toContain("__Secure-better-auth.session_token=cdef");
+    // Sign out removes the stored cookie.
+    expect(button(card("Alpha"), "Sign out").getAttribute("title")).toContain("Remove the stored session cookie");
+    // The account sign-in card is not marked UNSAFE.
+    expect(text(card("Beta"))).not.toContain("UNSAFE");
+  });
+
+  it("warns when the task check says the concurrency limit is reached and the API wallet cannot pay", async () => {
+    creds = [withCookie, beta];
+    script("GET /credentials/quota", quota({
+      ...cookieAccount, task_check: "task_limit",
+      api_wallet: { balance_usd: "0.0000", status: "insufficient", reason: "first_recharge_required" },
+    }));
+    await openPage();
+    const body = text(card("Alpha"));
+    expect(body).toContain("10 concurrent tasks · concurrency limit reached · API wallet $0 (not available: first_recharge_required)");
+  });
+
+  it("falls back to the tier's published concurrency limit when the view has none", async () => {
+    creds = [{ ...alpha, account: { email: "a@example.com" } }, beta];
+    script("GET /credentials/quota", quota({ email: "a@example.com", tier: "pro", eligible: true, windows: [] }));
+    await openPage();
+    expect(text(card("Alpha"))).toContain("30 concurrent tasks");
+  });
+
+  it("asks to paste a new cookie when the saved one was rejected, and removing it drops the cookie login", async () => {
+    creds = [withCookie, beta];
+    script("GET /credentials/quota", quota({ ...cookieAccount, expired: true, error: "the OpenDesign console rejected the session cookie" }));
+    await openPage();
+    expect(text(card("Alpha"))).toContain("The OpenDesign console session cookie was rejected or expired; sign in to the OpenDesign console again and paste the new cookie in this key's editor.");
+
+    const mark = sent.length;
+    await click(button(card("Alpha"), "Sign out"));
+    creds = [alpha, beta];
+    script("DELETE /account", ok({ ok: true, revoked: false, session: true }));
+    await click(button(card("Alpha"), "Click to confirm"));
+    expect(calls(mark)).toEqual(["DELETE /account?auth_index=a1", "GET /proxies", "GET /status", "GET /credentials/quota?auth_index=a1"]);
+    expect(toast()).toBe("Alpha: session cookie removed");
+    expect(buttonNames(card("Alpha"))).toContain("Sign in");
+  });
+
+  const editorDialog = (): HTMLDialogElement => document.getElementById("editor-dialog") as HTMLDialogElement;
+  const sessionInput = (): HTMLInputElement => editorDialog().querySelector<HTMLInputElement>("#f-session-cookie")!;
+
+  it("the key editor has an UNSAFE-marked cookie field: empty keeps the saved cookie, a new one is saved, the checkbox removes it", async () => {
+    creds = [withCookie, beta];
+    await openPage();
+    await click(button(card("Alpha"), "Edit"));
+    const dialog = editorDialog();
+    expect(dialog.open).toBe(true);
+    const field = sessionInput();
+    // The saved cookie never comes back to the page: only its masked tail in the placeholder.
+    expect(field.value).toBe("");
+    expect(field.type).toBe("password");
+    expect(field.placeholder).toBe("__Secure-better-auth.session_token=…cdef");
+    const label = dialog.querySelector('label[for="f-session-cookie"]')!;
+    expect(text(label)).toContain("Console session cookie (UNSAFE, optional)");
+    expect(text(label)).toContain("UNSAFE");
+    expect(text(dialog.querySelector(".session-field .help")!)).toContain("UNSAFE, opt-in.");
+    expect(text(dialog.querySelector("#f-session-cookie-clear-label")!)).toBe("Remove the saved session cookie (__Secure-better-auth.session_token=…cdef)");
+    expect(document.body.innerHTML).not.toContain("session_token=cdef");
+
+    // Saving other fields sends no session_cookie.
+    let mark = sent.length;
+    script("PATCH /credentials", ok({ ok: true, credential: withCookie }));
+    script("GET /status");
+    await click(button(dialog, "Save"));
+    expect(sent[mark].body).not.toHaveProperty("session_cookie");
+    // Reloading quota did not happen for an unrelated edit.
+    expect(calls(mark).filter((c) => c.startsWith("GET /credentials/quota"))).toEqual([]);
+
+    // Typing a new cookie sends it and reloads the card's figures.
+    await click(button(card("Alpha"), "Edit"));
+    const typed = "__Secure-better-auth.session_token=new-value";
+    await run(() => typeInto(sessionInput(), typed));
+    mark = sent.length;
+    script("PATCH /credentials", ok({ ok: true, credential: withCookie }));
+    script("GET /status");
+    script("GET /credentials/quota", quota(cookieAccount));
+    await click(button(dialog, "Save"));
+    expect(sent[mark].body).toMatchObject({ session_cookie: typed });
+    expect(calls(mark)).toContain("GET /credentials/quota?auth_index=a1");
+
+    // A malformed cookie is refused in the dialog before anything is sent.
+    await click(button(card("Alpha"), "Edit"));
+    await run(() => typeInto(sessionInput(), "not a cookie"));
+    mark = sent.length;
+    await click(button(dialog, "Save"));
+    expect(calls(mark)).toEqual([]);
+    expect(text(dialog.querySelector("#editor-error")!)).toContain("The session cookie must be one cookie value");
+
+    // The checkbox removes the saved cookie (and blanks the input).
+    await run(() => typeInto(sessionInput(), typed));
+    const clearBox = dialog.querySelector<HTMLInputElement>("#f-session-cookie-clear")!;
+    await run(() => clearBox.click());
+    expect(sessionInput().disabled).toBe(true);
+    expect(sessionInput().value).toBe("");
+    mark = sent.length;
+    script("PATCH /credentials", ok({ ok: true, credential: alpha }));
+    script("GET /status");
+    script("GET /credentials/quota", quota());
+    await click(button(dialog, "Save"));
+    expect(sent[mark].body).toMatchObject({ session_cookie: "" });
+  });
+
+  it("adding a key can store a cookie too, and a bad one is refused", async () => {
+    await openPage();
+    await click(document.getElementById("add-button")!);
+    const dialog = editorDialog();
+    expect(sessionInput().placeholder).toBe("__Secure-better-auth.session_token=…");
+    expect(dialog.querySelector("#row-session-cookie-clear")!.classList.contains("hidden")).toBe(true);
+    await run(() => typeInto(dialog.querySelector<HTMLInputElement>("#f-key")!, "sk-amr-new"));
+    await run(() => typeInto(sessionInput(), "short"));
+    const mark = sent.length;
+    await click(button(dialog, "Check and add"));
+    expect(calls(mark)).toEqual([]);
+    expect(text(dialog.querySelector("#editor-error")!)).toContain("The session cookie must be one cookie value");
+    await run(() => typeInto(sessionInput(), "__Secure-better-auth.session_token=added-value"));
+    script("POST /credentials", ok({ ok: true, credential: { ...alpha, auth_index: "n1" } }));
+    script("GET /status");
+    script("GET /credentials/quota", quota());
+    await click(button(dialog, "Check and add"));
+    expect(sent[mark].body).toMatchObject({ api_key: "sk-amr-new", session_cookie: "__Secure-better-auth.session_token=added-value" });
+  });
+});

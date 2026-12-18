@@ -4,7 +4,7 @@
 import type { CredentialView } from "@core/api/types";
 import type { T } from "@core/i18n";
 import type { QuotaMap } from "@core/lib/credentials";
-import type { AccountUsage, CredentialExtra, ModelView, PlanWindow, UsageWindow } from "./types";
+import type { AccountUsage, ApiWallet, CredentialExtra, ModelView, PlanWindow, UsageWindow } from "./types";
 
 /** The usage windows a card and the summary show, shortest first. */
 export const USAGE_WINDOWS = ["five_hours", "day", "week", "month"] as const;
@@ -72,6 +72,57 @@ export function listedFor(model: Pick<ModelView, "keys">, cred: Pick<CredentialE
 export function planWindows(a: AccountUsage | undefined): PlanWindow[] {
   if (!a || !Array.isArray(a.windows)) return [];
   return a.windows.filter((w) => Number(w.limit) > 0).sort((x, y) => x.duration_seconds - y.duration_seconds);
+}
+
+/**
+ * Whether the card shows the plan limits from a browser session cookie
+ * (UNSAFE, opt-in): the account link is flagged unsafe, or the quota view
+ * was read with the cookie.
+ */
+export function sessionQuota(cred: { account?: { unsafe?: boolean } }, a: AccountUsage | undefined): boolean {
+  return !!(a && a.session) || !!(cred.account && cred.account.unsafe);
+}
+
+/** The billing guide's concurrent task limit of a plan tier, 0 when unknown. */
+export function concurrencyForTier(tier: string | undefined): number {
+  switch (String(tier || "").trim().toLowerCase()) {
+    case "go": return 10;
+    case "plus": return 20;
+    case "pro": return 30;
+    case "max": return 50;
+    default: return 0;
+  }
+}
+
+/** The account's concurrency limit: the live view's, else the tier's published one. */
+export function concurrencyLimit(a: AccountUsage | undefined): number {
+  if (!a) return 0;
+  const live = Number(a.concurrency_limit) || 0;
+  return live > 0 ? live : concurrencyForTier(a.tier);
+}
+
+/** Whether the console's task check says every concurrency slot is taken. */
+export function taskLimitReached(a: AccountUsage | undefined): boolean {
+  return !!a && String(a.task_check || "").toLowerCase() === "task_limit";
+}
+
+/** The API wallet balance in USD, NaN when the view has none. */
+export function apiWalletBalance(w: ApiWallet | undefined): number {
+  if (!w || w.balance_usd === undefined || w.balance_usd === "") return NaN;
+  return Number(w.balance_usd);
+}
+
+/** Whether the API wallet cannot fund API calls right now. */
+export function apiWalletBlocked(w: ApiWallet | undefined): boolean {
+  const status = String((w && w.status) || "").trim().toLowerCase();
+  return status !== "" && status !== "available";
+}
+
+/** Whether raw is one cookie value the plugin accepts: visible ASCII, no ';', name=value or 16+ chars. */
+export function validSessionCookie(raw: string): boolean {
+  const value = raw.trim();
+  if (!value || value.length > 8192 || value.includes(";")) return false;
+  return /^[\x21-\x7e]+$/.test(value) && (value.includes("=") || value.length >= 16);
 }
 
 /** The inputs shown next to a model besides text. */

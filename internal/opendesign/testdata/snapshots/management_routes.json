@@ -42,17 +42,17 @@
               {
                 "method": "POST",
                 "path": "/v0/management/plugins/opendesign/credentials",
-                "description": "Add an OpenDesign API key. Body: {\"api_key\",\"label\",\"note\",\"models\",\"prefix\",\"proxy_url\"|\"proxy_id\"}."
+                "description": "Add an OpenDesign API key. Body: {\"api_key\",\"label\",\"note\",\"models\",\"prefix\",\"proxy_url\"|\"proxy_id\",\"session_cookie\"}. session_cookie is UNSAFE and opt-in: a browser console session cookie kept in the auth file to read the plan limits."
               },
               {
                 "method": "PATCH",
                 "path": "/v0/management/plugins/opendesign/credentials",
-                "description": "Edit an OpenDesign credential. Body: {\"auth_index\",\"label\",\"note\",\"models\",\"prefix\",\"proxy_url\"|\"proxy_id\",\"priority\"}."
+                "description": "Edit an OpenDesign credential. Body: {\"auth_index\",\"label\",\"note\",\"models\",\"prefix\",\"proxy_url\"|\"proxy_id\",\"priority\",\"session_cookie\"}. session_cookie is UNSAFE and opt-in; \"\" removes it."
               },
               {
                 "method": "GET",
                 "path": "/v0/management/plugins/opendesign/credentials/quota",
-                "description": "Requests and tokens of one credential over the last 5 hours, 24 hours, 7 days and 30 days, summed from the request log, and the plan windows of the OpenDesign account signed in on it (?auth_index=&refresh=1)."
+                "description": "Requests and tokens of one credential over the last 5 hours, 24 hours, 7 days and 30 days, summed from the request log, and the plan windows, task check and API wallet of the OpenDesign account signed in on it or read with its session cookie (UNSAFE, opt-in) (?auth_index=&refresh=1)."
               },
               {
                 "method": "POST",

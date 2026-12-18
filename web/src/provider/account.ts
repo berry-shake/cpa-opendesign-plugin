@@ -145,7 +145,8 @@ class AccountStore {
     store.setBusy(busy, true);
     try {
       const result = await api.logout(cred.auth_index);
-      if (result.revoked) store.notify("ok", "log.accountSignedOut", { name: displayName(cred) });
+      if (result.session) store.notify("ok", "log.sessionRemoved", { name: displayName(cred) });
+      else if (result.revoked) store.notify("ok", "log.accountSignedOut", { name: displayName(cred) });
       else store.notify("warn", "log.accountSignOutUnrevoked", { name: displayName(cred), msg: result.revoke_error || "" });
       store.setQuota(cred.auth_index, undefined);
       await store.refresh(true);

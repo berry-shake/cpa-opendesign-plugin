@@ -118,5 +118,22 @@
   "signin.close": "Close",
   "log.accountSignedIn": "{name} is signed in as {email}",
   "log.accountSignedOut": "{name} is signed out",
-  "log.accountSignOutUnrevoked": "{name} is signed out, but its key could not be revoked: {msg}. Remove the device from the OpenDesign website's device list."
+  "log.accountSignOutUnrevoked": "{name} is signed out, but its key could not be revoked: {msg}. Remove the device from the OpenDesign website's device list.",
+  "form.badSessionCookie": "The session cookie must be one cookie value (name=value or the token): visible ASCII without spaces, ';' or line breaks.",
+  "form.sessionCookie": "Console session cookie (UNSAFE, optional)",
+  "form.sessionCookiePlaceholder": "__Secure-better-auth.session_token=…",
+  "form.sessionCookieClear": "Remove the saved session cookie ({cookie})",
+  "form.sessionCookieHelp": "UNSAFE, opt-in. A browser login from the OpenDesign console (cookie __Secure-better-auth.session_token) kept in this key's auth file; it is a full console login, more privileged than the API key, so only paste it if you accept that. It is used to read the plan's 5-hour and 7-day windows, the API wallet and the task check without the account sign-in. scripts/session-cookie.mjs can keep it in sync with a local browser (also UNSAFE, opt-in). Leave empty to keep the saved cookie; signing out on the OpenDesign website makes it useless here.",
+  "account.sessionExpired": "The OpenDesign console session cookie was rejected or expired; sign in to the OpenDesign console again and paste the new cookie in this key's editor.",
+  "account.sessionSource": "Read with the browser session cookie (UNSAFE, opt-in)",
+  "account.unsafe": "UNSAFE",
+  "account.unsafeHint": "The plan limits are read with a browser console session cookie kept in the auth file (UNSAFE, opt-in). It is a full console login; removing it in the key editor stops its use.",
+  "account.sessionSignOutHint": "Remove the stored session cookie (UNSAFE) from this key; sign the browser session itself out on the OpenDesign website",
+  "account.concurrency": "{n} concurrent tasks",
+  "account.taskLimit": "concurrency limit reached",
+  "account.taskCheck": "Task check: {value}",
+  "account.apiWallet": "API wallet {v} ({state})",
+  "account.apiWalletOk": "available",
+  "account.apiWalletBlocked": "not available: {reason}",
+  "log.sessionRemoved": "{name}: session cookie removed"
 }

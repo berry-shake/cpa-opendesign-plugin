@@ -8,6 +8,8 @@ export interface AccountLink {
   name?: string;
   workspace_name?: string;
   logged_in_at?: string;
+  /** UNSAFE: the login is a browser console session cookie kept in the auth file, not the account sign-in. */
+  unsafe?: boolean;
 }
 
 /** One coding plan window of the account, in credits. */
@@ -35,10 +37,26 @@ export interface AccountUsage {
   subscription_status?: string;
   period_end?: string;
   cancel_at_period_end?: boolean;
+  /** Whether a new task may start where the console reads it: ready, requires_recovery, insufficient, model_denied, task_limit or unknown. */
+  task_check?: string;
+  /** Running requests (tasks) the plan allows per workspace: Go 10, Go Plus 20, Go Pro 30, Go Max 50. */
+  concurrency_limit?: number;
+  /** The API wallet state the billing snapshot reports. */
+  api_wallet?: ApiWallet;
+  /** The figures come from a browser session cookie (UNSAFE, opt-in) instead of the account sign-in. */
+  session?: boolean;
   fetched_at?: string;
   error?: string;
   /** The login expired or was revoked. */
   expired?: boolean;
+}
+
+/** What OpenDesign API keys spend: the API wallet of the workspace. */
+export interface ApiWallet {
+  balance_usd?: string;
+  /** "available" when API calls are funded. */
+  status?: string;
+  reason?: string;
 }
 
 export type LoginState = "pending" | "approved" | "denied" | "expired" | "cancelled" | "failed";
@@ -58,6 +76,8 @@ export interface LoginView {
 export interface LogoutResult {
   ok: boolean;
   revoked: boolean;
+  /** A browser session cookie was removed (UNSAFE, opt-in); there is nothing to revoke on the account API. */
+  session?: boolean;
   revoke_error?: string;
 }
 
@@ -116,6 +136,8 @@ export interface CredentialExtra {
   listed_models?: number;
   /** The OpenDesign account signed in on the card, if any. */
   account?: AccountLink;
+  /** The stored session cookie with its value masked; never the cookie itself. */
+  session_cookie_masked?: string;
 }
 
 export interface CatalogExtra {
@@ -123,7 +145,10 @@ export interface CatalogExtra {
   keys: number;
 }
 
-export interface CredentialSaveExtra {}
+export interface CredentialSaveExtra {
+  /** UNSAFE, opt-in: a browser console session cookie stored in the auth file; "" removes it, absent leaves it. */
+  session_cookie?: string;
+}
 
 export interface EditorExtra {
   /**
@@ -131,4 +156,10 @@ export interface EditorExtra {
    * when adding or while its list is not loaded.
    */
   scope?: Pick<CredentialExtra, "key_id" | "listed_models">;
+  /** The session cookie input (UNSAFE, opt-in); the saved cookie is never sent to the page. */
+  sessionCookie: string;
+  /** Removes the saved session cookie. */
+  sessionCookieClear: boolean;
+  /** The masked saved cookie; "" when the key has none. */
+  sessionCookieSaved: string;
 }

@@ -118,5 +118,22 @@
   "signin.close": "关闭",
   "log.accountSignedIn": "{name} 已登录账号 {email}",
   "log.accountSignedOut": "{name} 已退出账号",
-  "log.accountSignOutUnrevoked": "{name} 已退出账号，但凭据吊销失败：{msg}。可以在 OpenDesign 网站的设备列表里手动移除。"
+  "log.accountSignOutUnrevoked": "{name} 已退出账号，但凭据吊销失败：{msg}。可以在 OpenDesign 网站的设备列表里手动移除。",
+  "form.badSessionCookie": "session cookie 必须是单个 cookie 值（name=value 或 token）：可见 ASCII，不能含空格、分号或换行。",
+  "form.sessionCookie": "控制台会话 Cookie（不安全，可选）",
+  "form.sessionCookiePlaceholder": "__Secure-better-auth.session_token=…",
+  "form.sessionCookieClear": "移除已保存的会话 Cookie（{cookie}）",
+  "form.sessionCookieHelp": "不安全，需主动开启。从 OpenDesign 控制台浏览器复制来的登录 Cookie（__Secure-better-auth.session_token）会保存在这个 Key 的认证文件里；它是完整的控制台登录凭据，权限高于 API Key，请确认接受后再粘贴。它用于在不登录账号的情况下读取套餐的 5 小时和 7 天窗口、API 钱包和任务检查。scripts/session-cookie.mjs 可以从本机浏览器自动同步它（同样是不安全、需主动开启）。留空则保留已保存的 Cookie；在 OpenDesign 网站退出登录后此 Cookie 即失效。",
+  "account.sessionExpired": "OpenDesign 控制台的会话 Cookie 已被拒绝或过期；请重新登录 OpenDesign 控制台，并在该 Key 的编辑框里粘贴新的 Cookie。",
+  "account.sessionSource": "通过浏览器会话 Cookie 读取（不安全，需主动开启）",
+  "account.unsafe": "不安全",
+  "account.unsafeHint": "套餐额度通过保存在认证文件里的浏览器控制台会话 Cookie 读取（不安全，需主动开启）。它是完整的控制台登录凭据；在 Key 编辑框里移除后即不再使用。",
+  "account.sessionSignOutHint": "从这个 Key 移除保存的会话 Cookie（不安全）；浏览器会话本身请在 OpenDesign 网站退出",
+  "account.concurrency": "{n} 个并发任务",
+  "account.taskLimit": "并发已达上限",
+  "account.taskCheck": "任务检查：{value}",
+  "account.apiWallet": "API 钱包 {v}（{state}）",
+  "account.apiWalletOk": "可用",
+  "account.apiWalletBlocked": "不可用：{reason}",
+  "log.sessionRemoved": "{name}：会话 Cookie 已移除"
 }

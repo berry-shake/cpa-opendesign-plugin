@@ -307,6 +307,12 @@
                 "value": 1.25,
                 "format": "currency",
                 "currency": "USD"
+              },
+              {
+                "key": "concurrency_limit",
+                "label": "Concurrent tasks",
+                "value": 10,
+                "format": "number"
               }
             ],
             "groups": [

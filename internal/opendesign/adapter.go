@@ -82,9 +82,9 @@ func (a *Adapter) Spec() provider.Spec {
 			LoginStart:          "OpenDesign uses API keys: add one on the OpenDesign plugin page or upload an opendesign auth file",
 			ModelsRoute:         "OpenDesign models the keys' plans list, with inputs, context and output budgets, cost tier and which keys list each.",
 			ModelsRefreshRoute:  "Reload every key's OpenDesign model list and re-register changed models.",
-			AddCredentialRoute:  `Add an OpenDesign API key. Body: {"api_key","label","note","models","prefix","proxy_url"|"proxy_id"}.`,
-			EditCredentialRoute: `Edit an OpenDesign credential. Body: {"auth_index","label","note","models","prefix","proxy_url"|"proxy_id","priority"}.`,
-			QuotaRoute:          "Requests and tokens of one credential over the last 5 hours, 24 hours, 7 days and 30 days, summed from the request log, and the plan windows of the OpenDesign account signed in on it (?auth_index=&refresh=1).",
+			AddCredentialRoute:  `Add an OpenDesign API key. Body: {"api_key","label","note","models","prefix","proxy_url"|"proxy_id","session_cookie"}. session_cookie is UNSAFE and opt-in: a browser console session cookie kept in the auth file to read the plan limits.`,
+			EditCredentialRoute: `Edit an OpenDesign credential. Body: {"auth_index","label","note","models","prefix","proxy_url"|"proxy_id","priority","session_cookie"}. session_cookie is UNSAFE and opt-in; "" removes it.`,
+			QuotaRoute:          "Requests and tokens of one credential over the last 5 hours, 24 hours, 7 days and 30 days, summed from the request log, and the plan windows, task check and API wallet of the OpenDesign account signed in on it or read with its session cookie (UNSAFE, opt-in) (?auth_index=&refresh=1).",
 		},
 	}
 }
@@ -178,18 +178,6 @@ func (a *Adapter) Quota(any) pluginapi.QuotaFetchResponse {
 	return pluginapi.QuotaFetchResponse{}
 }
 
-// DecodeCredentialInput reads nothing: OpenDesign auth files have no
-// fields of their own that the credential routes set (the account block is
-// written by the account routes).
-func (a *Adapter) DecodeCredentialInput([]byte) (any, error) {
-	return nil, nil
-}
-
-// ApplyCredentialInput has nothing to apply.
-func (a *Adapter) ApplyCredentialInput(map[string]any, any) *provider.InputError {
-	return nil
-}
-
 // CheckCredential has nothing to check besides VerifyKey.
 func (a *Adapter) CheckCredential(credential.Credential, *credential.Credential) *provider.CredentialCheck {
 	return nil
@@ -198,7 +186,8 @@ func (a *Adapter) CheckCredential(credential.Credential, *credential.Credential)
 // CredentialView names the key in the models view (key_id) without
 // revealing it, counts the chat models its plan lists once its list is
 // loaded (listed_models), both before disabled, and ends with the account
-// signed in on the card, if any.
+// signed in on the card, if any, and the session-cookie login (UNSAFE,
+// opt-in) when that is what the card uses instead.
 func (a *Adapter) CredentialView(cred credential.Credential) []provider.ViewMember {
 	id := keyID(cred)
 	members := []provider.ViewMember{{Name: "key_id", Value: id, Before: "disabled"}}
@@ -207,6 +196,11 @@ func (a *Adapter) CredentialView(cred credential.Credential) []provider.ViewMemb
 	}
 	if link := accountLinkOf(accountOf(cred)); link != nil {
 		members = append(members, provider.ViewMember{Name: "account", Value: link})
+	} else if link := sessionAccountLinkOf(cred); link != nil {
+		members = append(members, provider.ViewMember{Name: "account", Value: link})
+	}
+	if cookie := SessionCookie(cred); cookie != "" {
+		members = append(members, provider.ViewMember{Name: "session_cookie_masked", Value: MaskSessionCookie(cookie), Before: "prefix"})
 	}
 	return members
 }

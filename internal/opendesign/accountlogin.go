@@ -224,6 +224,9 @@ func (a *Adapter) startAccountLogin(body []byte) pluginapi.ManagementResponse {
 	if credential.SaveName(entry.Name, entry.Path) == "" {
 		return jsonResponse(http.StatusConflict, errorBody{Error: "not_file_backed", Message: "this credential has no auth file the plugin can save the login to"})
 	}
+	if SessionCookie(entry.Credential) != "" {
+		return jsonResponse(http.StatusConflict, errorBody{Error: "session_cookie_in_use", Message: "this key stores a browser session cookie (UNSAFE, opt-in); remove it in the key editor first (the account sign-in replaces it)"})
+	}
 	client, errClient := a.velaClient(entry.Credential.ProxyURL, "")
 	if errClient != nil {
 		return jsonResponse(http.StatusBadRequest, errorBody{Error: "invalid_proxy", Message: errClient.Error()})
@@ -367,6 +370,10 @@ func (a *Adapter) saveApprovedLogin(ctx context.Context, login *loginSession, to
 	for _, key := range AccountKeys {
 		delete(fields, key)
 	}
+	// An account sign-in replaces a browser session cookie login on the key.
+	for _, key := range SessionKeys {
+		delete(fields, key)
+	}
 	setOrDelete(fields, KeyAccountControlKey, token.ControlKey)
 	setOrDelete(fields, KeyAccountControlKeyID, token.ControlKeyID)
 	setOrDelete(fields, KeyAccountAPIURL, token.APIURL)
@@ -439,22 +446,32 @@ func (a *Adapter) cancelAccountLogin(id string) pluginapi.ManagementResponse {
 }
 
 type logoutResult struct {
-	OK          bool   `json:"ok"`
-	Revoked     bool   `json:"revoked"`
+	OK      bool `json:"ok"`
+	Revoked bool `json:"revoked"`
+	// Session is set when a browser session cookie (UNSAFE, opt-in) was
+	// removed; a cookie cannot be revoked on the account API, so Revoked
+	// stays false and only the auth file copy is gone.
+	Session     bool   `json:"session,omitempty"`
 	RevokeError string `json:"revoke_error,omitempty"`
 }
 
 // logoutAccount signs the account out of a credential (?auth_index=): the
 // control key is revoked, as `vela logout` does, and removed from the auth
 // file. It is removed even when the API cannot be reached; the account's
-// device list on the website can still revoke it.
+// device list on the website can still revoke it. A browser session cookie
+// (UNSAFE, opt-in) is removed from the auth file; signing the browser
+// session itself out is done on the OpenDesign website.
 func (a *Adapter) logoutAccount(authIndex string) pluginapi.ManagementResponse {
-	fields, name, errRead := a.host.ReadAuthFile(strings.TrimSpace(authIndex))
+	authIndex = strings.TrimSpace(authIndex)
+	fields, name, errRead := a.host.ReadAuthFile(authIndex)
 	if errRead != nil || !credential.IsProvider(fields, ProviderID) {
 		return jsonResponse(http.StatusNotFound, errorBody{Error: "credential_not_found", Message: "no OpenDesign credential matches auth_index"})
 	}
 	account := AccountFromMap(fields)
 	if !account.LoggedIn() {
+		if SessionCookie(credential.FromMap(fields)) != "" {
+			return a.logoutSession(authIndex, name, fields)
+		}
 		return jsonResponse(http.StatusConflict, errorBody{Error: "not_signed_in", Message: "no OpenDesign account is signed in on this credential"})
 	}
 	result := logoutResult{OK: true}

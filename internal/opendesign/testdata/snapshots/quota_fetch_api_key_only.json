@@ -69,7 +69,7 @@
           "ok": false,
           "error": {
             "code": "account_not_signed_in",
-            "message": "OpenDesign API keys report no allowance; sign an OpenDesign account in on this key's card on the OpenDesign plugin page to show the plan's 5-hour and 7-day windows",
+            "message": "OpenDesign API keys report no allowance; sign an OpenDesign account in on this key's card on the OpenDesign plugin page, or put a console session cookie (UNSAFE, opt-in) in the key editor, to show the plan's 5-hour and 7-day windows",
             "http_status": 404
           }
         }

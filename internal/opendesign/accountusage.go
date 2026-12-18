@@ -29,6 +29,9 @@ type accountLink struct {
 	Name          string `json:"name,omitempty"`
 	WorkspaceName string `json:"workspace_name,omitempty"`
 	LoggedInAt    string `json:"logged_in_at,omitempty"`
+	// Unsafe marks a login kept as a browser session cookie (UNSAFE: it is a
+	// full console login) instead of the account sign-in.
+	Unsafe bool `json:"unsafe,omitempty"`
 }
 
 func accountLinkOf(a Account) *accountLink {
@@ -69,6 +72,21 @@ type accountUsageView struct {
 	Interval          string `json:"interval,omitempty"`
 	PeriodEnd         string `json:"period_end,omitempty"`
 	CancelAtPeriodEnd bool   `json:"cancel_at_period_end,omitempty"`
+
+	// TaskCheck is whether a new task may start on the workspace, as the
+	// console reads it: ready, requires_recovery, insufficient, model_denied,
+	// task_limit (every concurrency slot is taken) or unknown. Only a
+	// session-cookie login gets it; empty for the account sign-in.
+	TaskCheck string `json:"task_check,omitempty"`
+	// ConcurrencyLimit is the plan's limit of running requests (tasks) per
+	// workspace (Go 10, Go Plus 20, Go Pro 30, Go Max 50); 0 when unknown.
+	ConcurrencyLimit int `json:"concurrency_limit,omitempty"`
+	// APIWallet is the API wallet state the billing snapshot reports; nil
+	// when it could not be read.
+	APIWallet *apiWalletView `json:"api_wallet,omitempty"`
+	// Session is set when the figures come from a browser session cookie
+	// (UNSAFE, opt-in) instead of the account sign-in.
+	Session bool `json:"session,omitempty"`
 
 	FetchedAt string `json:"fetched_at,omitempty"`
 	// Error says why the windows could not be read; Expired is set when the
@@ -131,12 +149,17 @@ func (c *accountCache) setWorkspace(authIndex string, w vela.Workspace) {
 	c.workspaces[authIndex] = w
 }
 
-// accountUsage reads the windows of the account signed in on a credential;
-// nil when none is. Failures are reported in the view, not as an error, so
-// the card keeps its log figures.
+// accountUsage reads the windows of the account signed in on a credential,
+// or, when no account is signed in and the user stored a browser session
+// cookie on the credential (UNSAFE, opt-in), the same figures read with the
+// cookie. nil when neither is on the credential. Failures are reported in the
+// view, not as an error, so the card keeps its log figures.
 func (a *Adapter) accountUsage(entry provider.AuthFile, force bool) *accountUsageView {
 	account := accountOf(entry.Credential)
 	if !account.LoggedIn() {
+		if session := sessionLoginOf(entry.Credential); session.Cookie != "" {
+			return a.sessionUsage(entry, session, force)
+		}
 		return nil
 	}
 	now := a.now()
@@ -155,6 +178,34 @@ func (a *Adapter) accountUsage(entry provider.AuthFile, force bool) *accountUsag
 	ctx, cancel := context.WithTimeout(a.host.Env().Context, 2*provider.AccountCallTimeout)
 	defer cancel()
 	a.readAccount(ctx, client, entry.AuthIndex, account, &view)
+	view.FetchedAt = a.now().UTC().Format(time.RFC3339)
+	if view.Error == "" || view.Expired {
+		a.accounts.put(entry.AuthIndex, cacheKey, now, view)
+	}
+	return &view
+}
+
+// sessionUsage reads the plan figures with the credential's browser session
+// cookie. The cookie is sent to the account API origin only, through the
+// credential's egress, and is never part of the view.
+func (a *Adapter) sessionUsage(entry provider.AuthFile, session sessionLogin, force bool) *accountUsageView {
+	now := a.now()
+	cacheKey := "cookie:" + credential.Fingerprint(session.Cookie)
+	if !force {
+		if cached, ok := a.accounts.get(entry.AuthIndex, cacheKey, now); ok {
+			return &cached
+		}
+	}
+	view := accountUsageView{Email: session.Email, WorkspaceName: session.WorkspaceName, Windows: []planWindowView{}}
+	client, errClient := a.velaClient(entry.Credential.ProxyURL, "")
+	if errClient != nil {
+		view.Error = errClient.Error()
+		return &view
+	}
+	client.SessionCookie = session.Cookie
+	ctx, cancel := context.WithTimeout(a.host.Env().Context, 2*provider.AccountCallTimeout)
+	defer cancel()
+	a.readSessionAccount(ctx, client, session, &view)
 	view.FetchedAt = a.now().UTC().Format(time.RFC3339)
 	if view.Error == "" || view.Expired {
 		a.accounts.put(entry.AuthIndex, cacheKey, now, view)
@@ -192,28 +243,13 @@ func (a *Adapter) readAccount(ctx context.Context, client vela.Client, authIndex
 		fail(fmt.Errorf("read plan windows: %w", errFunding))
 		return
 	}
-	view.Eligible = funding.CodingPlan.Eligible
-	view.Funding = funding.Funding
-	view.BalanceUSD = funding.BalanceUSD
-	if funding.CodingPlan.Tier != nil {
-		view.Tier = *funding.CodingPlan.Tier
-	}
-	for _, w := range funding.CodingPlan.Windows {
-		view.Windows = append(view.Windows, planWindowViewOf(w))
-	}
+	applyFunding(view, funding)
 
-	// The snapshot adds when the subscription renews; the windows stand
-	// without it, so a failure here is not reported.
+	// The snapshot adds when the subscription renews and the API wallet
+	// state; the windows stand without it, so a failure here is not reported.
 	snapshot, errSnapshot := client.Snapshot(ctx, account.ControlKey, workspaceID)
-	if errSnapshot != nil || snapshot.Plan == nil {
-		return
-	}
-	view.SubscriptionStatus = strings.TrimSpace(snapshot.Plan.Status)
-	view.Interval = strings.TrimSpace(snapshot.Plan.Interval)
-	view.PeriodEnd = strings.TrimSpace(snapshot.Plan.CurrentPeriodEnd)
-	view.CancelAtPeriodEnd = snapshot.Plan.CancelAtPeriodEnd
-	if view.Tier == "" {
-		view.Tier = strings.TrimSpace(snapshot.Plan.Tier)
+	if errSnapshot == nil {
+		applySnapshot(view, snapshot)
 	}
 }
 
